@@ -1,0 +1,35 @@
+name: flutter
+run-name: ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { required: true }
+      url: { required: true }
+      build_type: { required: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - name: Build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.build_type }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p project.zip
+          unset GH_TOKEN
+          unzip -q project.zip -d src
+          P=$(find src -name pubspec.yaml -not -path '*/.*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          cd "$(dirname "$P")"
+          [ -d android ] || flutter create --platforms=android .
+          flutter pub get
+          [ "$MODE" = debug ] || MODE=release
+          flutter build apk --"$MODE"
+          cp "build/app/outputs/flutter-apk/app-$MODE.apk" "$GITHUB_WORKSPACE/app.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: app.apk }
