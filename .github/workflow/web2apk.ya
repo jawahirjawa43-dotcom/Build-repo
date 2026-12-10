@@ -1,0 +1,59 @@
+name: web2apk
+run-name: ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { required: true }
+      url: { required: true }
+      app_name: { required: true }
+      icon_url: { required: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - name: Build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_URL: ${{ inputs.url }}
+          APP_NAME: ${{ inputs.app_name }}
+          ICON_URL: ${{ inputs.icon_url }}
+        run: |
+          T=${ICON_URL%/*}
+          gh release download "${T##*/}" -R "$GITHUB_REPOSITORY" -p icon.png
+          flutter create --platforms=android --project-name webapp app
+          cd app
+          flutter pub add webview_flutter
+          cat > lib/main.dart <<'DART'
+          import 'package:flutter/material.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+          void main() {
+            WidgetsFlutterBinding.ensureInitialized();
+            final c = WebViewController()
+              ..setJavaScriptMode(JavaScriptMode.unrestricted)
+              ..setNavigationDelegate(NavigationDelegate())
+              ..loadRequest(Uri.parse(const String.fromEnvironment('APP_URL')));
+            runApp(MaterialApp(home: Scaffold(body: SafeArea(child: WebViewWidget(controller: c)))));
+          }
+          DART
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' $M
+          python3 - <<'PY'
+          import os, re, html
+          p = 'android/app/src/main/AndroidManifest.xml'
+          name = html.escape(os.environ['APP_NAME'])
+          s = open(p).read()
+          s = re.sub(r'android:label="[^"]*"', lambda m: 'android:label="%s"' % name, s)
+          open(p, 'w').write(s)
+          PY
+          for f in android/app/src/main/res/mipmap-*/ic_launcher.png; do
+            convert ../icon.png -resize 192x192^ -gravity center -extent 192x192 "$f"
+          done
+          flutter build apk --release --dart-define=APP_URL="$APP_URL"
+          cp build/app/outputs/flutter-apk/app-release.apk ../app.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: app.apk }
